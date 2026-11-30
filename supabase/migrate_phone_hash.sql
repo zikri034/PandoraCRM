@@ -60,3 +60,6 @@ BEGIN
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_pelanggan_no_wa_hash ON public.pelanggan(no_wa_hash);
+
+-- Paksa PostgREST API menyegarkan schema cache segera setelah migrasi
+NOTIFY pgrst, 'reload schema';

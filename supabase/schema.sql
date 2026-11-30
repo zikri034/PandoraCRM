@@ -33,6 +33,54 @@ CREATE TABLE IF NOT EXISTS public.pelanggan (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Pastikan tabel pelanggan lama (yang masih memiliki kolom no_wa) ikut termigrasi otomatis
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'pelanggan' AND column_name = 'no_wa_hash'
+  ) THEN
+    ALTER TABLE public.pelanggan ADD COLUMN no_wa_hash TEXT;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'pelanggan' AND column_name = 'no_wa_masked'
+  ) THEN
+    ALTER TABLE public.pelanggan ADD COLUMN no_wa_masked TEXT;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'pelanggan' AND column_name = 'no_wa'
+  ) THEN
+    UPDATE public.pelanggan
+    SET
+      no_wa_hash = encode(sha256(convert_to('pandora-crm-pdp-pepper-v1:' || no_wa, 'UTF8')), 'hex'),
+      no_wa_masked = CASE
+        WHEN length(no_wa) > 9 THEN left(no_wa, 5) || '****' || right(no_wa, 4)
+        ELSE no_wa
+      END
+    WHERE no_wa_hash IS NULL OR no_wa_masked IS NULL;
+
+    ALTER TABLE public.pelanggan DROP COLUMN no_wa;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM public.pelanggan WHERE no_wa_hash IS NULL OR no_wa_masked IS NULL) THEN
+    ALTER TABLE public.pelanggan
+      ALTER COLUMN no_wa_hash SET NOT NULL,
+      ALTER COLUMN no_wa_masked SET NOT NULL;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'pelanggan_no_wa_hash_key') THEN
+    ALTER TABLE public.pelanggan ADD CONSTRAINT pelanggan_no_wa_hash_key UNIQUE (no_wa_hash);
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'pelanggan_no_wa_hash_hex_check') THEN
+    ALTER TABLE public.pelanggan ADD CONSTRAINT pelanggan_no_wa_hash_hex_check CHECK (no_wa_hash ~ '^[a-f0-9]{64}$');
+  END IF;
+END $$;
+
 -- 3. Tabel Reservasi & Billing (WO2)
 CREATE TABLE IF NOT EXISTS public.reservasi (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -162,3 +210,6 @@ CREATE POLICY "auth_all_vouchers" ON public.vip_vouchers FOR ALL TO authenticate
 
 DROP POLICY IF EXISTS "auth_all_survei" ON public.survei_kepuasan;
 CREATE POLICY "auth_all_survei" ON public.survei_kepuasan FOR ALL TO authenticated USING (true) WITH CHECK (true);
+
+-- Segarkan schema cache PostgREST agar kolom baru langsung dikenali API
+NOTIFY pgrst, 'reload schema';
